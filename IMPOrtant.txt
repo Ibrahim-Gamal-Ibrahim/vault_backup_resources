@@ -1,0 +1,55 @@
+2️⃣ Vault Side (Important)
+
+The Vault VAULT_TOKEN used by your Job must have policies that allow snapshot restore.
+
+Required Vault capabilities for restore:
+
+Raft snapshot restore
+
+path "sys/storage/raft/snapshot" {
+  capabilities = ["update"]
+}
+
+
+Optional, for verification (listing secrets):
+
+path "secret/*" {
+  capabilities = ["list", "read"]
+}
+
+
+Without "update" on "sys/storage/raft/snapshot", the restore will fail with permission denied.
+
+3️⃣ Example Vault Policy for Restore
+# vault-restore.hcl
+path "sys/storage/raft/snapshot" {
+  capabilities = ["update"]
+}
+
+path "secret/*" {
+  capabilities = ["list", "read"]
+}
+
+
+Apply it:
+
+vault policy write vault-restore vault-restore.hcl
+
+
+Generate a token for the Job using this policy:
+
+vault token create -policy="vault-restore" -orphan
+
+
+Store this token in your Kubernetes secret vault-backup-token.
+
+✅ Summary
+Component	Needed Permissions
+Kubernetes RBAC	Current vault-backup-sa is sufficient for accessing secrets & PVC
+Vault Token	Must have a policy granting update on sys/storage/raft/snapshot and optionally list/read on secrets for verification
+
+Once this is set, your manual restore Job should succeed without any additional changes to Kubernetes RBAC.
+
+If you want, I can provide a full YAML secret + policy setup for Vault so the restore Job works immediately with your existing CronJob PVC snapshots.
+
+Do you want me to do that?

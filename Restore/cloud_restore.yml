@@ -1,0 +1,88 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vault-raft-restore-cloud
+  namespace: vault
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      serviceAccountName: vault-backup-sa
+      restartPolicy: Never
+      containers:
+      - name: vault-restore-cloud
+        image: myrepo/vault-backup:latest  # Image with vault CLI + obsutil
+        command:
+        - /bin/bash
+        - -c
+        - |
+          echo ">>> Setting Vault environment"
+          export VAULT_ADDR="http://vault-0.vault-internal:8200"
+          export VAULT_TOKEN="$(cat /vault-token/VAULT_TOKEN)"
+
+          OBS_BUCKET="obs://YOUR_BUCKET_NAME/vault-backups/"
+          LOCAL_BACKUP_DIR="/backup"
+
+          mkdir -p ${LOCAL_BACKUP_DIR}
+
+
+          # -----------------------------
+          #  Download latest snapshot from OBS
+          # -----------------------------
+          echo ">>> Listing snapshots in OBS"
+          LATEST_OBS=$(obsutil ls -s "${OBS_BUCKET}" | grep ".snap" | awk '{print $NF}' | sort -r | head -n1)
+
+          if [ -z "$LATEST_OBS" ]; then
+            echo "!!! No snapshots found in OBS bucket"
+            exit 1
+          fi
+          echo ">>> Latest snapshot in OBS: $LATEST_OBS"
+
+          echo ">>> Downloading snapshot to local backup folder"
+          obsutil cp "${OBS_BUCKET}${LATEST_OBS}" "${LOCAL_BACKUP_DIR}/" -f
+          if [ $? -ne 0 ]; then
+            echo "!!! Failed to download snapshot from OBS"
+            exit 1
+          fi
+
+          SNAP_FILE="${LOCAL_BACKUP_DIR}/${LATEST_OBS}"
+          echo ">>> Snapshot downloaded: ${SNAP_FILE}"
+
+          # -----------------------------
+          #  Restore the snapshot
+          # -----------------------------
+          echo ">>> Restoring snapshot"
+          vault operator raft snapshot restore "${SNAP_FILE}"
+          if [ $? -ne 0 ]; then
+            echo "!!! Snapshot restore FAILED"
+            exit 1
+          fi
+          echo ">>> Snapshot restored successfully"
+
+          # -----------------------------
+          # Verify restore
+          # -----------------------------
+          echo ">>> Verifying restore by listing secrets"
+          vault kv list secret/ || { echo "!!! Verification failed"; exit 1; }
+          echo ">>> Restore verification completed successfully"
+
+        volumeMounts:
+        - name: backup
+          mountPath: /backup
+        - name: token
+          mountPath: /vault-token
+        - name: obs-config
+          mountPath: /root/.obsutilconfig
+          subPath: .obsutilconfig
+
+      volumes:
+      - name: backup
+        emptyDir: {}  # Temp storage inside container
+
+      - name: token
+        secret:
+          secretName: vault-backup-token
+
+      - name: obs-config
+        secret:
+          secretName: obsutil-config

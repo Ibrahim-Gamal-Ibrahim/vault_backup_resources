@@ -1,0 +1,7 @@
+[Credentials]
+ak = YOUR_OBS_ACCESS_KEY
+sk = YOUR_OBS_SECRET_KEY
+
+[Configuration]
+endpoint = obs.me-south-1.myhuaweicloud.com
+path_style = true

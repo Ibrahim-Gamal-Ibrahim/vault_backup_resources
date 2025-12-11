@@ -1,0 +1,92 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vault-raft-backup-cloud
+  namespace: vault
+spec:
+  schedule: "*/5 * * * *"   # Every 5 minutes
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          serviceAccountName: vault-backup-sa
+          restartPolicy: Never
+          containers:
+          - name: vault-backup
+            image: myrepo/vault-backup:latest
+            command:
+            - /bin/bash
+            - -c
+            - |
+              # ---------------------------
+              # Environment Setup
+              # ---------------------------
+              echo ">>> Setting Vault ENV"
+              export VAULT_ADDR="http://vault-0.vault-internal:8200"
+              export VAULT_TOKEN="$(cat /vault-token/VAULT_TOKEN)"
+
+              # ---------------------------
+              # Backup Config
+              # ---------------------------
+              OBS_BUCKET="obs://YOUR_BUCKET_NAME/vault-backups/"
+              RETENTION_COUNT=5
+              SNAP_FILE="/backup/vault-$(date +%F-%H-%M).snap"
+
+              # ---------------------------
+              # Take Vault Raft Snapshot
+              # ---------------------------
+              echo ">>> Taking snapshot: ${SNAP_FILE}"
+              vault operator raft snapshot save "${SNAP_FILE}"
+
+              if [ $? -ne 0 ]; then
+                echo "!!! Snapshot FAILED"
+                exit 1
+              fi
+
+              echo ">>> Uploading snapshot to OBS"
+              obsutil cp "${SNAP_FILE}" "${OBS_BUCKET}" -f
+
+              if [ $? -ne 0 ]; then
+                echo "!!! OBS upload FAILED"
+                exit 1
+              fi
+
+              # ---------------------------
+              # Cloud Retention
+              # Keep only last X snapshots in OBS
+              # ---------------------------
+              echo ">>> Applying OBS retention (keeping last ${RETENTION_COUNT} snapshots)"
+
+              obsutil ls -s "${OBS_BUCKET}" | \
+                grep ".snap" | \
+                awk '{print $NF}' | \
+                sort -r | \
+                sed -e "1,${RETENTION_COUNT}d" | while read OLD_OBS_FILE; do
+                  echo ">>> Deleting old OBS snapshot: ${OLD_OBS_FILE}"
+                  obsutil rm "${OBS_BUCKET}${OLD_OBS_FILE}" -f
+                done
+
+              echo ">>> Backup + OBS retention completed successfully."
+
+            volumeMounts:
+            - name: backup
+              mountPath: /backup
+            - name: token
+              mountPath: /vault-token
+            - name: obs-config
+              mountPath: /root/.obsutilconfig
+              subPath: .obsutilconfig
+
+          volumes:
+          - name: backup
+            persistentVolumeClaim:
+              claimName: vault-backup-pvc
+
+          - name: token
+            secret:
+              secretName: vault-backup-token
+
+          - name: obs-config
+            secret:
+              secretName: obsutil-config
